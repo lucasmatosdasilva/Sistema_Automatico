@@ -1,0 +1,144 @@
+#include <stdio.h>
+#include <math.h>
+#include <string.h>
+#include "FreeRTOS.h"
+#include "task.h"
+#include "queue.h"
+#include "hardware/i2c.h"
+#include "hardware/gpio.h"
+#include "pico/time.h"
+#include "mpu6500.h"
+#include "configura_geral.h"
+
+// Fila de envio MQTT
+extern QueueHandle_t fila_mqtt;
+
+#define INTERVALO_COLETA_MS 200
+#define DEBOUNCE_EVENTO_MS 2000
+#define TEMPO_NORMAL_MS 3000
+#define MEDIA_MOVEL_TAM 5
+
+// Limiares
+#define THRESHOLD_MOVIMENTO_BRUSCO     1.8f
+#define THRESHOLD_IMPACTO              2.8f
+#define THRESHOLD_FREADA_ARRANCADA     1.2f
+#define THRESHOLD_INCLINACAO_MIN       40.0f
+#define THRESHOLD_CAPOTAMENTO          0.15f
+
+// Controle de tempo por tipo de evento
+#define INTERVALO_MINIMO_ENVIO_MS 5000
+
+// Controle de média
+static float ax_buf[MEDIA_MOVEL_TAM] = {0}, ay_buf[MEDIA_MOVEL_TAM] = {0}, az_buf[MEDIA_MOVEL_TAM] = {0};
+
+void media_movel(float *buffer, float novo_valor, int tamanho, float *saida) {
+    static int idx = 0;
+    static int preenchido = 0;
+
+    buffer[idx] = novo_valor;
+    idx = (idx + 1) % tamanho;
+    if (preenchido < tamanho) preenchido++;
+
+    float soma = 0.0f;
+    for (int i = 0; i < preenchido; i++) {
+        soma += buffer[i];
+    }
+
+    *saida = soma / preenchido;
+}
+
+// === Tarefa principal ===
+void task_sensor_giroscopio_mpu6500(void *params) {
+    i2c_init(MPU6500_I2C_PORT, 400 * 1000);
+    gpio_set_function(MPU6500_I2C_SDA_PIN, GPIO_FUNC_I2C);
+    gpio_set_function(MPU6500_I2C_SCL_PIN, GPIO_FUNC_I2C);
+    gpio_pull_up(MPU6500_I2C_SDA_PIN);
+    gpio_pull_up(MPU6500_I2C_SCL_PIN);
+
+    if (!mpu6500_init(MPU6500_I2C_PORT)) {
+        printf("ERRO: Falha ao inicializar MPU-6500.\n");
+        vTaskDelete(NULL);
+        return;
+    }
+
+    printf("MPU-6500 inicializado com sucesso.\n");
+
+    // Controle de debounce por tipo
+    absolute_time_t t_mov = 0, t_inc = 0, t_cap = 0, t_fre = 0, t_imp = 0;
+
+    while (true) {
+        mpu6500_data_t sensor_data;
+        if (!mpu6500_read_raw(MPU6500_I2C_PORT, &sensor_data)) {
+            printf("ERRO: Falha ao ler dados do MPU-6500.\n");
+            vTaskDelay(pdMS_TO_TICKS(INTERVALO_COLETA_MS));
+            continue;
+        }
+
+        float ax_raw = sensor_data.accel[0] / 16384.0f;
+        float ay_raw = sensor_data.accel[1] / 16384.0f;
+        float az_raw = sensor_data.accel[2] / 16384.0f;
+
+        float ax, ay, az;
+        media_movel(ax_buf, ax_raw, MEDIA_MOVEL_TAM, &ax);
+        media_movel(ay_buf, ay_raw, MEDIA_MOVEL_TAM, &ay);
+        media_movel(az_buf, az_raw, MEDIA_MOVEL_TAM, &az);
+
+        float magnitude = sqrtf(ax * ax + ay * ay + az * az);
+        absolute_time_t agora = get_absolute_time();
+
+        char msg[128];
+
+        // Movimento brusco
+        if (magnitude > THRESHOLD_MOVIMENTO_BRUSCO &&
+            absolute_time_diff_us(t_mov, agora) > INTERVALO_MINIMO_ENVIO_MS * 1000) {
+            printf("[!] Movimento brusco detectado! Mag=%.2fg\n", magnitude);
+            snprintf(msg, sizeof(msg), "Movimento brusco detectado");
+            xQueueSend(fila_mqtt, &msg, pdMS_TO_TICKS(100));
+            t_mov = agora;
+        }
+
+        // Inclinação
+        float inclinacao_z = acosf(az / magnitude) * 180.0f / M_PI;
+        if (inclinacao_z > THRESHOLD_INCLINACAO_MIN && inclinacao_z < 85.0f &&
+            absolute_time_diff_us(t_inc, agora) > INTERVALO_MINIMO_ENVIO_MS * 1000) {
+            printf("[!] Inclinação detectada: %.1f graus\n", inclinacao_z);
+            snprintf(msg, sizeof(msg), "Inclinação detectada");
+            xQueueSend(fila_mqtt, &msg, pdMS_TO_TICKS(100));
+            t_inc = agora;
+        }
+
+        // Capotamento
+        if (fabs(az) < THRESHOLD_CAPOTAMENTO &&
+            absolute_time_diff_us(t_cap, agora) > INTERVALO_MINIMO_ENVIO_MS * 1000) {
+            printf("[!] Possível capotamento! az=%.2fg\n", az);
+            snprintf(msg, sizeof(msg), "Possível capotamento detectado");
+            xQueueSend(fila_mqtt, &msg, pdMS_TO_TICKS(100));
+            t_cap = agora;
+        }
+
+        // Freada / Arrancada
+        if (fabs(ax) > THRESHOLD_FREADA_ARRANCADA &&
+            absolute_time_diff_us(t_fre, agora) > INTERVALO_MINIMO_ENVIO_MS * 1000) {
+            if (ax > 0) {
+                printf("[!] Arrancada detectada! ax=%.2fg\n", ax);
+                snprintf(msg, sizeof(msg), "Arrancada brusca detectada");
+            } else {
+                printf("[!] Freada detectada! ax=%.2fg\n", ax);
+                snprintf(msg, sizeof(msg), "Freada brusca detectada");
+            }
+            xQueueSend(fila_mqtt, &msg, pdMS_TO_TICKS(100));
+            t_fre = agora;
+        }
+
+        // Impacto
+        if (magnitude > THRESHOLD_IMPACTO &&
+            absolute_time_diff_us(t_imp, agora) > INTERVALO_MINIMO_ENVIO_MS * 1000) {
+            printf("[!!] Impacto ou colisão detectado! Mag=%.2fg\n", magnitude);
+            snprintf(msg, sizeof(msg), "Impacto detectado");
+            xQueueSend(fila_mqtt, &msg, pdMS_TO_TICKS(100));
+            t_imp = agora;
+        }
+
+        vTaskDelay(pdMS_TO_TICKS(INTERVALO_COLETA_MS));
+    }
+}

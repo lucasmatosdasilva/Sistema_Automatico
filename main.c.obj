@@ -1,0 +1,40 @@
+#include "mpu6500.h"
+#include "hardware/i2c.h"
+#include "pico/stdlib.h"
+#include <stdio.h>
+
+#define MPU6500_REG_PWR_MGMT_1  0x6B
+#define MPU6500_REG_ACCEL_XOUT_H 0x3B
+
+static int mpu6500_write_byte(i2c_inst_t *i2c, uint8_t reg, uint8_t value) {
+    uint8_t data[2] = { reg, value };
+    return i2c_write_blocking(i2c, MPU6500_DEFAULT_ADDRESS, data, 2, false);
+}
+
+static int mpu6500_read_bytes(i2c_inst_t *i2c, uint8_t reg, uint8_t *buf, uint8_t len) {
+    int result = i2c_write_blocking(i2c, MPU6500_DEFAULT_ADDRESS, &reg, 1, true);
+    if (result < 0) return result;
+    return i2c_read_blocking(i2c, MPU6500_DEFAULT_ADDRESS, buf, len, false);
+}
+
+bool mpu6500_init(i2c_inst_t *i2c) {
+    // Acorda o sensor (tira do modo sleep)
+    return mpu6500_write_byte(i2c, MPU6500_REG_PWR_MGMT_1, 0x00) >= 0;
+}
+
+bool mpu6500_read_raw(i2c_inst_t *i2c, mpu6500_data_t *data) {
+    uint8_t buf[14];
+    if (mpu6500_read_bytes(i2c, MPU6500_REG_ACCEL_XOUT_H, buf, 14) < 0) {
+        return false;
+    }
+
+    data->accel[0] = (int16_t)(buf[0] << 8 | buf[1]);
+    data->accel[1] = (int16_t)(buf[2] << 8 | buf[3]);
+    data->accel[2] = (int16_t)(buf[4] << 8 | buf[5]);
+    data->temp     = (int16_t)(buf[6] << 8 | buf[7]);
+    data->gyro[0]  = (int16_t)(buf[8] << 8 | buf[9]);
+    data->gyro[1]  = (int16_t)(buf[10] << 8 | buf[11]);
+    data->gyro[2]  = (int16_t)(buf[12] << 8 | buf[13]);
+
+    return true;
+}

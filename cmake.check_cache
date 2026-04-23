@@ -1,0 +1,43 @@
+#include <stdio.h>
+#include "pico/stdlib.h"
+#include "FreeRTOS.h"
+#include "task.h"
+#include "pico/cyw43_arch.h"
+#include "configura_geral.h"
+#include "mqtt_lwip.h"  // ⬅ Para acessar iniciar_mqtt_cliente()
+
+void wifi_task(void *pvParameters) {
+    if (cyw43_arch_init()) {
+        printf("Falha ao inicializar o driver Wi-Fi\n");
+        vTaskDelete(NULL);
+    }
+
+    cyw43_arch_enable_sta_mode();
+
+    printf("Conectando ao Wi-Fi: %s\n", WIFI_SSID);
+
+    int result = cyw43_arch_wifi_connect_timeout_ms(
+        WIFI_SSID, WIFI_PASSWORD,
+        CYW43_AUTH_WPA2_AES_PSK,
+        10000
+    );
+
+    if (result == 0) {
+        printf("Conectado!\n");
+
+        // Agora sim: inicia o cliente MQTT
+        iniciar_mqtt_cliente();
+
+    } else {
+        printf("Erro de conexão: código %d\n", result);
+        vTaskDelete(NULL);
+    }
+
+    // LED conectado
+    while (true) {
+        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 1);
+        vTaskDelay(pdMS_TO_TICKS(500));
+        cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, 0);
+        vTaskDelay(pdMS_TO_TICKS(500));
+    }
+}
