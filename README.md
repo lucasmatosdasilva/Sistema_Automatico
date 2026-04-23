@@ -1,1 +1,3 @@
-# Sistema_Autom-tico
+# Sistema_Automatico
+
+ Este trabalho apresenta o desenvolvimento de um sistema embarcado para assistência automotiva, com foco na detecção e prevenção de acidentes. O protótipo integra sensores ultrassônicos, acelerômetro e giroscópio, gerenciados pelo sistema operacional de tempo real FreeRTOS, permitindo identificar situações de risco como frenagens bruscas, desvios laterais e inclinações acentuadas. A comunicação dos dados foi realizada via protocolo MQTT, com envio de notificações em tempo real por meio do aplicativo Telegram. Os testes realizados evidenciaram a eficácia da solução, alcançando taxas de acerto superiores a 85% e tempo de resposta adequado para aplicações críticas em segurança veicular. Os resultados demonstram a viabilidade de integrar sistemas embarcados e tecnologias de Internet das Coisas em aplicações automotivas, contribuindo para o avanço de soluções de baixo custo e alta eficiência voltadas à mobilidade inteligente.
